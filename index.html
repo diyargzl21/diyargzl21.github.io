@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; media-src blob:; manifest-src 'self'; connect-src https://api.github.com https://gist.githubusercontent.com; form-action 'none'; base-uri 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<meta name="format-detection" content="telephone=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Takip Admin">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#17181c">
+<title>Takip Admin</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="simge-180.png">
+<link rel="icon" href="simge-180.png">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header><h1 id="title">Takip Admin</h1><p id="sub"></p></header>
+<main>
+  <section id="s-install" hidden>
+    <h2>Önce ana ekrana ekle</h2>
+    <ol>
+      <li>Bu sayfa <b>Safari</b>'de açık olsun.</li>
+      <li><b>Paylaş</b> simgesine dokun (yukarı oklu kare; görünmüyorsa önce ••• düğmesine dokun).</li>
+      <li><b>Ana Ekrana Ekle</b>'yi seç, <b>Ekle</b>'ye dokun.</li>
+      <li>Ana ekrandaki <b>Takip Admin</b> simgesinden aç, kuruluma oradan devam et.</li>
+    </ol>
+  </section>
+  <section id="s-scan" hidden>
+    <h2>Bilgisayarla eşleştir</h2>
+    <ol>
+      <li>Bilgisayarda Admin'i aç, <b>Telefon</b>'a bas.</li>
+      <li>Ekrandaki <b>ikinci</b> kare kodu buradan okut.</li>
+    </ol>
+    <video id="cam" playsinline muted hidden></video>
+    <button id="scan" class="main">Kamerayı aç</button>
+    <label class="btn">Kare kodun fotoğrafını seç<input id="photo" type="file" accept="image/*"></label>
+  </section>
+  <form id="s-pass" hidden>
+    <h2>Şifre belirle</h2>
+    <p>Uygulamayı her açtığında sorulur. En az 8 karakter olsun. Unutursan bilgisayardan yeniden eşleştirirsin.</p>
+    <input class="user" type="text" name="username" value="Takip Admin" autocomplete="username" tabindex="-1" aria-hidden="true" readonly>
+    <label>Yeni şifre<input id="p1" type="password" autocomplete="new-password"></label>
+    <label>Bir daha yaz<input id="p2" type="password" autocomplete="new-password"></label>
+    <button class="main">Kaydet</button>
+  </form>
+  <form id="s-lock" hidden>
+    <h2>Şifreni yaz</h2>
+    <input class="user" type="text" name="username" value="Takip Admin" autocomplete="username" tabindex="-1" aria-hidden="true" readonly>
+    <label>Şifre<input id="p0" type="password" autocomplete="current-password"></label>
+    <button class="main">Aç</button>
+    <button type="button" id="forget" class="plain">Şifremi unuttum</button>
+  </form>
+  <section id="s-friends" hidden></section>
+  <section id="s-reports" hidden></section>
+  <section id="s-note" hidden>
+    <h2>Duyuru</h2>
+    <p>Bütün arkadaşlarının panelinde görünür. İnternette açık bir adreste durur; şifre ya da özel bilgi yazma. Kaldırmak için kutuyu boşalt.</p>
+    <textarea id="note" maxlength="300" rows="5" aria-label="Duyuru metni"></textarea>
+    <button id="send" class="main">Yayınla</button>
+  </section>
+</main>
+<p id="say" role="status" hidden></p>
+<nav id="nav" hidden>
+  <button data-tab="friends">Arkadaşlar</button>
+  <button data-tab="reports">Sorunlar</button>
+  <button data-tab="note">Duyuru</button>
+</nav>
+<script src="jsQR.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,376 @@
+'use strict';
+
+/* Admin'in telefon hali. Sayfanın kendisinde hiçbir gizli bilgi yoktur.
+ * İmza anahtarı ve GitHub bağlantısı bilgisayardaki kare koddan okunur, telefonda şifreyle saklanır. */
+const API = 'https://api.github.com';
+const RAW = 'https://gist.githubusercontent.com/';
+const $ = id => document.getElementById(id);
+const enc = new TextEncoder(), dec = new TextDecoder();
+const b64 = b => { let s = ''; for (const x of new Uint8Array(b)) s += String.fromCharCode(x); return btoa(s); };
+const un64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+
+let fresh = null;    // yeni okunan, henüz şifrelenmemiş kurulum
+let S = null;        // açık oturum: anahtarlar ve bağlantı
+let list = null, names = {}, counts = {}, reports = [], seenAt = 0, boxError = '';
+let tab = 'friends', busy = false, hiddenAt = 0, sayTimer = 0;
+
+// ---- Anahtar
+const big = b => BigInt('0x' + Array.from(b, x => x.toString(16).padStart(2, '0')).join(''));
+function url64(n, len) {
+  const h = n.toString(16).padStart(len * 2, '0');
+  return b64(Uint8Array.from(h.match(/../g), x => parseInt(x, 16))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+function inverse(a, m) {
+  let r0 = m, r1 = a % m, t0 = 0n, t1 = 1n;
+  while (r1) { const q = r0 / r1; [r0, r1] = [r1, r0 - q * r1]; [t0, t1] = [t1, t0 - q * t1]; }
+  if (r0 !== 1n) throw new Error('anahtar');
+  return (t0 % m + m) % m;
+}
+
+// Kare kodun içi: 'T', 1, p (128 bayt), q (128 bayt), sonra satır satır bağlantı bilgisi.
+async function openSetup(raw) {
+  if (raw.length < 300 || raw[0] !== 84 || raw[1] !== 1) throw new Error('kod');
+  const p = big(raw.subarray(2, 130)), q = big(raw.subarray(130, 258)), e = 65537n;
+  const [token, gist, owner, repo, boxToken] = dec.decode(raw.subarray(258)).split('\n');
+  if (!token || !gist || !owner) throw new Error('kod');
+  const d = inverse(e, (p - 1n) * (q - 1n));
+  const pub = { kty: 'RSA', n: url64(p * q, 256), e: 'AQAB' };
+  const priv = Object.assign({ d: url64(d, 256), p: url64(p, 128), q: url64(q, 128), dp: url64(d % (p - 1n), 128), dq: url64(d % (q - 1n), 128), qi: url64(inverse(q, p), 128) }, pub);
+  const SIGN = { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' };
+  return {
+    token, gist, owner, repo, boxToken,
+    sign: await crypto.subtle.importKey('jwk', priv, SIGN, false, ['sign']),
+    verify: await crypto.subtle.importKey('jwk', pub, SIGN, false, ['verify']),
+    open: await crypto.subtle.importKey('jwk', priv, { name: 'RSA-OAEP', hash: 'SHA-1' }, false, ['decrypt'])
+  };
+}
+
+async function passKey(pass, salt) {
+  const k = await crypto.subtle.importKey('raw', enc.encode(pass.normalize('NFC')), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt: salt, iterations: 600000 }, k, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+}
+async function keep(raw, pass) {
+  const salt = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12));
+  const d = await crypto.subtle.encrypt({ name: 'AES-GCM', iv: iv }, await passKey(pass, salt), raw);
+  localStorage.setItem('kurulum', JSON.stringify({ salt: b64(salt), iv: b64(iv), d: b64(d) }));
+}
+async function unlock(pass) {
+  const o = JSON.parse(localStorage.getItem('kurulum'));
+  const raw = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: un64(o.iv) }, await passKey(pass, un64(o.salt)), un64(o.d));
+  return openSetup(new Uint8Array(raw));
+}
+
+// Bilgisayardaki Admin'in ve arkadaş programlarının kapattığı zarfı açar.
+async function unseal(s, body) {
+  const o = JSON.parse(body);
+  const k = await crypto.subtle.decrypt({ name: 'RSA-OAEP' }, s.open, un64(o.k));
+  const aes = await crypto.subtle.importKey('raw', k, 'AES-CBC', false, ['decrypt']);
+  return JSON.parse(dec.decode(await crypto.subtle.decrypt({ name: 'AES-CBC', iv: un64(o.iv) }, aes, un64(o.d))));
+}
+
+// ---- GitHub
+async function api(token, path, method, body) {
+  let r;
+  try {
+    r = await fetch(API + path, { method: method || 'GET', cache: 'no-store', signal: AbortSignal.timeout(20000), body: body ? JSON.stringify(body) : undefined,
+      headers: Object.assign({ Authorization: 'Bearer ' + token, Accept: 'application/vnd.github+json' }, body ? { 'Content-Type': 'application/json' } : {}) });
+  } catch (e) { throw new Error('İnternete ulaşılamadı.'); }
+  if (r.status === 401) throw new Error('GitHub anahtarı geçersiz. Bilgisayardan yeniden eşleştir.');
+  if (!r.ok) throw new Error('GitHub hatası: ' + r.status);
+  return r.json();
+}
+async function readList(s, text) {
+  const doc = JSON.parse(text);
+  if (!await crypto.subtle.verify('RSASSA-PKCS1-v1_5', s.verify, un64(doc.s), enc.encode(doc.p))) throw new Error('Listenin imzası geçersiz.');
+  return JSON.parse(doc.p);
+}
+async function rawFile(s, name) {
+  const r = await fetch(RAW + s.owner + '/' + s.gist + '/raw/' + name + '?t=' + Date.now(), { cache: 'no-store', signal: AbortSignal.timeout(15000) });
+  if (!r.ok) throw new Error('GitHub hatası: ' + r.status);
+  return r.text();
+}
+
+async function loadList(s) {
+  let l;
+  try { l = await readList(s, await rawFile(s, 'lisans.json')); }
+  catch (e) { throw new Error(/^(GitHub|Liste)/.test(e.message) ? e.message : 'İnternete ulaşılamadı.'); }
+  if (s !== S) return;
+  if (!list || l.issued >= list.issued) list = l;
+  try { const n = await unseal(s, await rawFile(s, 'adlar.json')); if (s === S) names = n; } catch (e) { /* ad yoksa kod görünür */ }
+}
+
+async function loadBox(s) {
+  if (!s.repo || !s.boxToken) { boxError = 'Sorun kutusu bilgisayardaki Admin\'de kurulu değil.'; return; }
+  const all = await api(s.boxToken, '/repos/' + s.repo + '/issues?state=open&sort=updated&per_page=100');
+  const found = [], c = {};
+  for (const x of all) {
+    const counter = x.title === 'Sayaç';
+    let m = null;
+    try { m = await unseal(s, x.body); } catch (e) { /* okunamayan mesaj aşağıda belirtilir */ }
+    if (!counter) { found.push({ no: x.number, at: Date.parse(x.created_at), code: m ? String(m.code || '') : '', v: m ? String(m.v || '') : '', text: m ? String(m.t || '') : '(Bu mesaj okunamadı.)', err: m ? String(m.err || '') : '' }); continue; }
+    const at = Date.parse(x.updated_at);
+    if (m && m.day && (!c[m.code] || c[m.code].at < at)) c[m.code] = { at: at, day: m.day, n: Number(m.n) || 0, st: String(m.st || ''), v: String(m.v || '') };
+  }
+  if (s !== S) return;
+  reports = found.sort((a, b) => b.at - a.at); counts = c; boxError = '';
+}
+
+let loading = false;
+async function refresh(loud) {
+  if (!S || busy || loading) return;
+  loading = true;
+  const s = S;
+  if (!list) $('sub').textContent = 'Yükleniyor…';
+  try {
+    const r = await Promise.allSettled([loadList(s), loadBox(s)]);
+    if (s !== S) return;
+    if (r[1].status === 'rejected') boxError = 'Durumlar okunamadı: ' + r[1].reason.message;
+    if (r[0].status === 'rejected') { $('sub').textContent = list ? 'Bağlantı yok, bilgiler eski olabilir' : 'Liste okunamadı'; if (loud || !list) say(r[0].reason.message, true); }
+    else { seenAt = Date.now(); }
+    if (!busy) draw(r[0].status === 'rejected');
+  } finally { loading = false; }
+}
+
+// En son listeyi okur, değiştirir, imzalar, yayınlar. Bilgisayarda yapılan değişiklikler böylece korunur.
+async function change(edit, done) {
+  if (busy || !S) return;
+  busy = true;
+  const s = S;
+  draw();
+  say('Kaydediliyor…', false, true);
+  try {
+    const g = await api(s.token, '/gists/' + s.gist);
+    if (!g.files || !g.files['lisans.json']) throw new Error('Liste bulunamadı.');
+    const l = await readList(s, g.files['lisans.json'].content);
+    edit(l);
+    l.issued = Math.max(Date.now(), l.issued + 1);
+    const p = JSON.stringify(l);
+    const sig = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', s.sign, enc.encode(p));
+    await api(s.token, '/gists/' + s.gist, 'PATCH', { files: { 'lisans.json': { content: JSON.stringify({ p: p, s: b64(sig) }) } } });
+    list = l;
+    draw();
+    say(done + ' Yayına çıkması bekleniyor…', false, true);
+    let live = false;
+    for (const end = Date.now() + 40000; !live && Date.now() < end;) {
+      try { live = (await readList(s, await rawFile(s, 'lisans.json'))).issued >= l.issued; } catch (e) { /* yeniden denenir */ }
+      if (!live) await new Promise(r => setTimeout(r, 2000));
+    }
+    say(done + (live ? ' Yeni liste yayında.' : ' Kaydedildi, yayına çıkması birkaç dakika sürebilir.'));
+    return true;
+  } catch (e) {
+    say('Olmadı: ' + e.message + ' Listeyi yenileyip kontrol et.', true);
+    return false;
+  } finally { busy = false; draw(); }
+}
+
+// ---- Görünüm
+function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+function say(text, bad, stay) {
+  clearTimeout(sayTimer);
+  $('say').textContent = text; $('say').className = bad ? 'bad' : ''; $('say').hidden = !text;
+  if (text && !stay) sayTimer = setTimeout(() => { $('say').hidden = true; }, bad ? 9000 : 6000);
+}
+const SCREENS = ['install', 'scan', 'pass', 'lock', 'friends', 'reports', 'note'];
+function show(name) { for (const x of SCREENS) $('s-' + x).hidden = x !== name; $('nav').hidden = !S; }
+
+const today = () => new Date().toLocaleDateString('sv');
+const clock = (t, o) => new Date(t).toLocaleString('tr-TR', o);
+function todayText(code, f) {
+  const r = counts[code];
+  if (!r) return f.limit ? 'Bilgi yok, sınır ' + f.limit : 'Bilgi yok';
+  const n = r.day === today() ? r.n : 0;
+  return f.limit ? n + ' / ' + f.limit + (n >= f.limit ? ', doldu' : ', ' + (f.limit - n) + ' kaldı') : n + ' ilan';
+}
+function seenText(code) {
+  const r = counts[code];
+  if (!r) return '-';
+  const m = (Date.now() - r.at) / 60000;
+  if (m < 6) return 'Şimdi açık';
+  if (m < 60) return Math.floor(m) + ' dk önce';
+  const hm = { hour: '2-digit', minute: '2-digit' };
+  return new Date(r.at).toLocaleDateString('sv') === today() ? 'Bugün ' + clock(r.at, hm) : clock(r.at, Object.assign({ day: '2-digit', month: '2-digit' }, hm));
+}
+function stateText(code, f) {
+  const r = counts[code];
+  if (!r) return '-';
+  if (!f.on) return 'Kapattın';
+  const st = r.st || 'Durum için güncellemeli';
+  return Date.now() - r.at < 600000 ? st : 'Haber gelmiyor: program ya da bilgisayar kapalı olabilir. En son: ' + st;
+}
+const nameOf = code => names[code] || code;
+
+function draw(stale) {
+  if (!S) return;
+  show(tab);
+  $('title').textContent = tab === 'friends' ? 'Arkadaşlar' : tab === 'reports' ? 'Sorunlar' : 'Duyuru';
+  for (const b of $('nav').children) {
+    if (b.dataset.tab === tab) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+    if (b.dataset.tab === 'reports') { b.textContent = reports.length ? 'Sorunlar (' + reports.length + ')' : 'Sorunlar'; b.className = reports.length ? 'alert' : ''; }
+  }
+  $('send').disabled = busy || !list;
+  if (!list) return;
+  const now = Date.now(), codes = Object.keys(list.devices);
+  const live = f => f.on && !(f.until > 0 && f.until <= now);
+  if (!stale) $('sub').textContent = codes.length + ' kişi, ' + codes.filter(c => live(list.devices[c])).length + ' açık' + (seenAt ? ' · ' + clock(seenAt, { hour: '2-digit', minute: '2-digit' }) + '\'de yenilendi' : '');
+
+  const box = $('s-friends');
+  box.replaceChildren();
+  if (boxError) box.append(el('p', 'err', boxError));
+  if (!codes.length) box.append(el('p', 'dim', 'Henüz arkadaş yok. Bilgisayardaki Admin\'den ekle.'));
+  for (const code of codes) {
+    const f = list.devices[code], on = live(f);
+    const card = el('div', 'card'), top = el('div', 'top');
+    top.append(el('span', 'name', nameOf(code)), el('span', on ? 'pill on' : 'pill', on ? 'AÇIK' : f.on ? 'SÜRESİ DOLDU' : 'KAPALI'));
+    const dl = el('dl');
+    for (const [a, b] of [['Bugün verdiği', todayText(code, f)], ['Son görülme', seenText(code)], ['Program', stateText(code, f)],
+      ['Bitiş', f.until ? clock(f.until, { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : 'Süresiz']]) dl.append(el('dt', '', a), el('dd', '', b));
+    const b = el('button', on ? 'close' : 'open', on ? 'KAPAT' : 'AÇ');
+    b.disabled = busy;
+    b.onclick = () => toggle(code, !on);
+    card.append(top, dl, b);
+    box.append(card);
+  }
+
+  const rep = $('s-reports');
+  rep.replaceChildren();
+  if (boxError) rep.append(el('p', 'err', boxError));
+  else if (!reports.length) rep.append(el('p', 'dim', 'Bekleyen sorun bildirimi yok.'));
+  for (const r of reports) {
+    const card = el('div', 'card');
+    card.append(el('div', 'name', r.code ? nameOf(r.code) : 'Admin'), el('div', 'dim', clock(r.at, { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) + (r.v ? ' · sürüm ' + r.v : '')), el('div', 'text', r.text));
+    if (r.err) card.append(el('div', 'err', 'Son hata: ' + r.err));
+    const b = el('button', '', 'Çözüldü');
+    b.onclick = async () => {
+      b.disabled = true;
+      try { await api(S.boxToken, '/repos/' + S.repo + '/issues/' + r.no, 'PATCH', { state: 'closed' }); reports = reports.filter(x => x !== r); draw(); say('Kaldırıldı.'); }
+      catch (e) { b.disabled = false; say('Kaldırılamadı: ' + e.message, true); }
+    };
+    card.append(b);
+    rep.append(card);
+  }
+}
+
+function toggle(code, on) {
+  const who = nameOf(code);
+  if (!on && !confirm(who + ' kapatılsın mı? Programı çalışmaz olur.')) return;
+  change(l => {
+    const f = l.devices[code];
+    if (!f) throw new Error('Bu arkadaş listeden silinmiş.');
+    f.on = on;
+    if (on && f.until > 0 && f.until <= Date.now()) f.until = 0;
+  }, who + (on ? ' AÇILDI.' : ' KAPATILDI.'));
+}
+
+$('send').onclick = async () => {
+  const t = $('note').value.replace(/\s+/g, ' ').trim();
+  const cur = (list.note && list.note.t) || '';
+  if (t === cur) return say(t ? 'Duyuru değişmedi, zaten yayında.' : 'Duyuru yazmadın.');
+  if (!confirm(t ? 'Duyuru bütün arkadaşlarına gönderilsin mi?' : 'Yayındaki duyuru kaldırılsın mı?')) return;
+  await change(l => { if (t) l.note = { t: t, at: Date.now() }; else delete l.note; }, t ? 'Duyuru gönderildi.' : 'Duyuru kaldırıldı.');
+};
+for (const b of $('nav').children) b.onclick = () => {
+  tab = b.dataset.tab;
+  if (tab === 'note') $('note').value = (list && list.note && list.note.t) || '';
+  draw(); scrollTo(0, 0); refresh();
+};
+
+// ---- Kurulum ve kilit
+function start() {
+  S = null; list = null; names = {}; counts = {}; reports = []; seenAt = 0; boxError = ''; tab = 'friends';
+  for (const x of ['friends', 'reports']) $('s-' + x).replaceChildren();
+  $('note').value = '';
+  $('title').textContent = 'Takip Admin'; $('sub').textContent = '';
+  const home = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
+  show(localStorage.getItem('kurulum') ? 'lock' : home ? 'scan' : 'install');
+}
+
+let stream = null;
+function stopCam() { if (stream) for (const t of stream.getTracks()) t.stop(); stream = null; $('cam').hidden = true; $('scan').textContent = 'Kamerayı aç'; }
+function find(source, w, h) {
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  const x = c.getContext('2d', { willReadFrequently: true });
+  source(x);
+  const r = jsQR(x.getImageData(0, 0, w, h).data, w, h, { inversionAttempts: 'dontInvert' });
+  return r && Uint8Array.from(r.binaryData);
+}
+async function gotCode(raw) {
+  try { await openSetup(raw); }
+  catch (e) { say('Bu doğru kare kod değil. Admin\'deki "Telefon" penceresinde ikinci kodu okut.', true); return false; }
+  fresh = raw;
+  stopCam(); say('Eşleşti. Şimdi bir şifre belirle.');
+  show('pass');
+  return true;
+}
+$('scan').onclick = async () => {
+  if (stream) return stopCam();
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } } }); }
+  catch (e) { return say('Kamera açılamadı. Kamera iznini ver ya da kare kodun fotoğrafını seç.', true); }
+  const mine = stream, v = $('cam');
+  v.srcObject = mine; v.hidden = false; $('scan').textContent = 'Kamerayı kapat';
+  await v.play().catch(() => {});
+  while (stream === mine) {
+    const side = Math.min(v.videoWidth, v.videoHeight);
+    if (side) {
+      const n = Math.min(side, 1080);
+      const raw = find(x => x.drawImage(v, (v.videoWidth - side) / 2, (v.videoHeight - side) / 2, side, side, 0, 0, n, n), n, n);
+      if (raw && stream === mine && await gotCode(raw)) return;
+    }
+    await new Promise(r => setTimeout(r, 120));
+  }
+};
+$('photo').onchange = async () => {
+  const f = $('photo').files[0];
+  $('photo').value = '';
+  if (!f) return;
+  const img = new Image(), url = URL.createObjectURL(f);
+  try {
+    img.src = url; await img.decode();
+    let raw = null;
+    for (const max of [1400, 1000, 2000]) {
+      const k = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight)), w = Math.round(img.naturalWidth * k), h = Math.round(img.naturalHeight * k);
+      raw = find(x => x.drawImage(img, 0, 0, w, h), w, h);
+      if (raw && raw.length) break;
+    }
+    if (raw && raw.length) await gotCode(raw); else say('Fotoğrafta kare kod okunamadı. Daha yakından ve düz çek.', true);
+  } catch (e) { say('Fotoğraf açılamadı.', true); } finally { URL.revokeObjectURL(url); }
+};
+
+async function enter(s) { S = s; draw(); await refresh(true); }
+$('s-pass').onsubmit = async e => {
+  e.preventDefault();
+  const p = $('p1').value, b = e.submitter || $('s-pass').querySelector('.main');
+  if (p.length < 8) return say('Şifre en az 8 karakter olmalı.', true);
+  if (p !== $('p2').value) return say('İki şifre aynı değil.', true);
+  b.disabled = true;
+  try {
+    await keep(fresh, p);
+    const s = await openSetup(fresh);
+    fresh = null; $('p1').value = $('p2').value = ''; say('');
+    await enter(s);
+  } catch (x) { say('Kaydedilemedi: ' + x.message, true); } finally { b.disabled = false; }
+};
+$('s-lock').onsubmit = async e => {
+  e.preventDefault();
+  const b = $('s-lock').querySelector('.main');
+  b.disabled = true;
+  try {
+    let s;
+    try { s = await unlock($('p0').value); } catch (x) { return say('Şifre yanlış.', true); }
+    $('p0').value = ''; say('');
+    await enter(s);
+  } finally { b.disabled = false; }
+};
+$('forget').onclick = () => {
+  if (!confirm('Telefondaki kurulum silinsin mi? Sonra bilgisayardaki Admin\'den yeniden eşleştirirsin.')) return;
+  localStorage.removeItem('kurulum');
+  start();
+};
+
+setInterval(() => { if (!document.hidden && tab !== 'note') refresh(); }, 30000);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { hiddenAt = Date.now(); stopCam(); return; }
+  if (S && !busy && Date.now() - hiddenAt > 10 * 60000) { start(); return; }   // on dakika kapalı kalınca yeniden şifre sorar
+  refresh();
+});
+start();
