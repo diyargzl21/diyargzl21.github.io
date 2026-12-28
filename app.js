@@ -346,7 +346,7 @@ $('limit-ok').onclick = () => {
 const PLANS = [['Deneme', 3, 2, 2], ['Başlangıç', 10, 5, 30], ['Standart', 20, 10, 30], ['Ekstra', 35, 15, 30], ['Plus', 40, 20, 30], ['Pro', 65, 35, 30], ['Max', 100, 100, 30]];
 for (const id of ['add-plan', 'plan-n']) {
   $(id).append(new Option('Paket seç', ''));
-  for (const p of PLANS) $(id).append(new Option(p[0] + ': günde ' + p[1] + ' + ' + p[2], p[0]));
+  for (const p of PLANS) $(id).append(new Option('Günde ' + (p[1] + p[2]) + ' ilan - ' + p[0], p[0]));
 }
 const planOf = name => PLANS.find(p => p[0] === name);
 const badDays = v => !/^\d{1,4}$/.test(v) || Number(v) > 3650;
