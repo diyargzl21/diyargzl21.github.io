@@ -399,7 +399,7 @@ async function buildPack(s) {
   if (!l.update) throw new Error('Yayınlanmış sürüm yok. Bilgisayardaki Admin\'de "Güncellemeyi yayınla"ya bas.');
   const zip = un64((await rawFile(s, 'guncelleme.txt')).trim());
   if (b64(await crypto.subtle.digest('SHA-256', zip)) !== l.update.sha) throw new Error('İnen paket doğrulanamadı. Birkaç dakika sonra tekrar dene.');
-  const cfg = JSON.stringify({ url: RAW + s.owner + '/' + s.gist + '/raw/lisans.json', key: s.pub });
+  const cfg = JSON.stringify({ url: RAW + 'raw/' + s.gist + '/lisans.json', key: s.pub });
   const mp4 = await video;
   let out = zipAdd(zip, 'eklenti/lisans.json', enc.encode(cfg));
   if (mp4) out = zipAdd(out, 'Kurulum-Videosu.mp4', mp4);
