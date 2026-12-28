@@ -253,7 +253,7 @@ function draw(stale) {
     const card = el('div', 'card'), top = el('div', 'top');
     top.append(el('span', 'name', nameOf(code)), el('span', on ? 'pill on' : 'pill', on ? 'AÇIK' : f.on ? 'SÜRESİ DOLDU' : 'KAPALI'));
     const dl = el('dl');
-    for (const [a, b] of [['Bugün verdiği', todayText(code, f)], ['Süresi bitmemiş', renewText(code, f)], ['Son görülme', seenText(code)], ['Program', stateText(code, f)],
+    for (const [a, b] of [['Paket', f.plan || 'Seçilmedi'], ['Bugün verdiği', todayText(code, f)], ['Süresi bitmemiş', renewText(code, f)], ['Son görülme', seenText(code)], ['Program', stateText(code, f)],
       ['Bitiş', f.until ? clock(f.until, { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : 'Süresiz']]) dl.append(el('dt', '', a), el('dd', '', b));
     const b = el('button', on ? 'close' : 'open', on ? 'KAPAT' : 'AÇ');
     b.disabled = busy;
@@ -262,7 +262,10 @@ function draw(stale) {
     t.disabled = m.disabled = busy;
     t.onclick = () => askTime(code);
     m.onclick = () => askLimit(code);
-    pair.append(t, m);
+    const k = el('button', '', 'Paketi değiştir');
+    k.disabled = busy;
+    k.onclick = () => askPlan(code);
+    pair.append(t, m, k);
     card.append(top, dl, pair, b);
     box.append(card);
   }
@@ -339,19 +342,55 @@ $('limit-ok').onclick = () => {
   change(l => { const f = device(l, code); f.limit = n; f.renew = m; }, nameOf(code) + (n ? ' günde en çok ' + n + ' ilan verebilir' : ' için sınır yok') + (m ? ', süresi bitmemişlerden en çok ' + m + '.' : ', süresi bitmemişleri veremez.'));
 };
 
+// ---- Paketler: ad, günlük sınır, süresi bitmemiş sınırı, gün. Fiyat yalnızca bilgisayardaki Admin'de durur.
+const PLANS = [['Deneme', 3, 2, 2], ['Başlangıç', 10, 5, 30], ['Standart', 20, 10, 30], ['Plus', 40, 20, 30], ['Pro', 65, 35, 30], ['Max', 100, 100, 30]];
+for (const id of ['add-plan', 'plan-n']) {
+  $(id).append(new Option('Paket seç', ''));
+  for (const p of PLANS) $(id).append(new Option(p[0] + ': günde ' + p[1] + ' + ' + p[2], p[0]));
+}
+const planOf = name => PLANS.find(p => p[0] === name);
+const badDays = v => !/^\d{1,4}$/.test(v) || Number(v) > 3650;
+const untilOf = v => Number(v) ? Date.now() + Number(v) * 86400000 : 0;
+function askPlan(code) {
+  asked = code;
+  const f = list.devices[code];
+  $('plan-who').textContent = nameOf(code) + ': paket';
+  $('plan-n').value = planOf(f.plan) ? f.plan : '';
+  $('plan-days').value = $('plan-err').textContent = '';
+  $('plan').showModal();
+}
+$('plan-n').onchange = () => {
+  const p = planOf($('plan-n').value), old = list.devices[asked].plan;
+  $('plan-days').value = p && p[0] !== old && (p[0] === 'Deneme' || old === 'Deneme') ? p[3] : '';
+};
+$('plan-no').onclick = () => $('plan').close();
+$('plan-ok').onclick = () => {
+  const code = asked, p = planOf($('plan-n').value), d = $('plan-days').value.trim();
+  $('plan-err').textContent = !p ? 'Bir paket seç.' : d && badDays(d) ? 'Gün 0 ile 3650 arasında olmalı.' : '';
+  if ($('plan-err').textContent) return;
+  $('plan').close();
+  change(l => {
+    const f = device(l, code);
+    if (f.plan !== p[0]) { f.limit = p[1]; f.renew = p[2]; }
+    f.plan = p[0];
+    if (d) { f.on = true; f.until = untilOf(d); }
+  }, nameOf(code) + ': ' + p[0] + ' paketi.');
+};
+
 // ---- Arkadaş ekleme
-function askAdd() { $('add-name').value = $('add-code').value = $('add-err').textContent = ''; $('add-limit').value = '0'; $('add').showModal(); }
+$('add-plan').onchange = () => { const p = planOf($('add-plan').value); $('add-days').value = p ? p[3] : ''; };
+function askAdd() { $('add-name').value = $('add-code').value = $('add-err').textContent = ''; $('add-plan').value = $('add-days').value = ''; $('add').showModal(); }
 $('add-no').onclick = () => $('add').close();
 $('add-ok').onclick = () => {
   const name = $('add-name').value.replace(/\s+/g, ' ').trim(), raw = $('add-code').value.toUpperCase().replace(/[^A-Z0-9]/g, '');
-  const v = $('add-limit').value.trim(), n = Number(v), code = raw.slice(0, 4) + '-' + raw.slice(4);
-  const bad = !name ? 'Adını yaz.' : raw.length !== 8 ? 'Kod 8 karakter olmalı.' : list.devices[code] ? 'Bu kod zaten listede.' : !v || !Number.isInteger(n) || n < 0 || n > 10000 ? 'Sınır 0 ile 10000 arasında olmalı.' : '';
+  const p = planOf($('add-plan').value), d = $('add-days').value.trim(), code = raw.slice(0, 4) + '-' + raw.slice(4);
+  const bad = !name ? 'Adını yaz.' : raw.length !== 8 ? 'Kod 8 karakter olmalı.' : list.devices[code] ? 'Bu kod zaten listede.' : !p ? 'Bir paket seç.' : badDays(d) ? 'Gün 0 ile 3650 arasında olmalı.' : '';
   $('add-err').textContent = bad;
   if (bad) return;
   $('add').close();
   change(l => {
     if (l.devices[code]) throw new Error('Bu kod zaten listede.');
-    l.devices[code] = { on: true, until: 0, limit: n };
+    l.devices[code] = { on: true, until: untilOf(d), limit: p[1], renew: p[2], plan: p[0] };
   }, name + ' eklendi ve açıldı.', { [code]: name });
 };
 
