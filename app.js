@@ -4,6 +4,7 @@
  * İmza anahtarı ve GitHub bağlantısı bilgisayardaki kare koddan okunur, telefonda şifreyle saklanır. */
 const API = 'https://api.github.com';
 const RAW = 'https://gist.githubusercontent.com/';
+const PUSH = 'BO2ux6oiiHpKZSXg6JJ280xVEy35PTEsH5CZ9zh2rYcRHwQv_Mt_3Pl-4IqA6A6YLpOfw90nRrUzs7MApUaNcSU';   // bildirimi gönderenin açık anahtarı
 const $ = id => document.getElementById(id);
 const enc = new TextEncoder(), dec = new TextDecoder();
 const b64 = b => { let s = ''; for (const x of new Uint8Array(b)) s += String.fromCharCode(x); return btoa(s); };
@@ -96,7 +97,7 @@ async function loadList(s) {
   catch (e) { throw new Error(/^(GitHub|Liste)/.test(e.message) ? e.message : 'İnternete ulaşılamadı.'); }
   if (s !== S) return;
   if (!list || l.issued >= list.issued) list = l;
-  try { const n = await unseal(s, await rawFile(s, 'adlar.json')); if (s === S) names = n; } catch (e) { /* ad yoksa kod görünür */ }
+  try { const n = await unseal(s, await rawFile(s, 'adlar.json')); if (s === S) { names = n; keepNames(); } } catch (e) { /* ad yoksa kod görünür */ }
 }
 
 async function loadBox(s) {
@@ -104,6 +105,7 @@ async function loadBox(s) {
   const all = await api(s.boxToken, '/repos/' + s.repo + '/issues?state=open&sort=updated&per_page=100');
   const found = [], c = {};
   for (const x of all) {
+    if (x.title === 'Telefon' || x.title === 'Durum') continue;   // bildirim kayıtları
     const counter = x.title === 'Sayaç';
     let m = null;
     try { m = await unseal(s, x.body); } catch (e) { /* okunamayan mesaj aşağıda belirtilir */ }
@@ -112,9 +114,10 @@ async function loadBox(s) {
     if (m && m.day && (!c[m.code] || c[m.code].at < at)) c[m.code] = { at: at, day: m.day, n: Number(m.n) || 0, st: String(m.st || ''), v: String(m.v || '') };
   }
   if (s !== S) return;
-  reports = found.sort((a, b) => b.at - a.at); counts = c; boxError = '';
+  reports = found.filter(r => !gone.has(r.no)).sort((a, b) => b.at - a.at); counts = c; boxError = '';
 }
 
+const gone = new Set();   // çözüldü denenler; o sırada süren okuma geri getirmesin
 let loading = false;
 async function refresh(loud) {
   if (!S || busy || loading) return;
@@ -170,7 +173,7 @@ function say(text, bad, stay) {
   $('say').textContent = text; $('say').className = bad ? 'bad' : ''; $('say').hidden = !text;
   if (text && !stay) sayTimer = setTimeout(() => { $('say').hidden = true; }, bad ? 9000 : 6000);
 }
-const SCREENS = ['install', 'scan', 'pass', 'lock', 'friends', 'reports', 'note'];
+const SCREENS = ['install', 'scan', 'pass', 'lock', 'friends', 'reports', 'note', 'alerts'];
 function show(name) { for (const x of SCREENS) $('s-' + x).hidden = x !== name; $('nav').hidden = !S; }
 
 const today = () => new Date().toLocaleDateString('sv');
@@ -202,7 +205,7 @@ const nameOf = code => names[code] || code;
 function draw(stale) {
   if (!S) return;
   show(tab);
-  $('title').textContent = tab === 'friends' ? 'Arkadaşlar' : tab === 'reports' ? 'Sorunlar' : 'Duyuru';
+  $('title').textContent = tab === 'friends' ? 'Arkadaşlar' : tab === 'reports' ? 'Sorunlar' : tab === 'note' ? 'Duyuru' : 'Bildirim';
   for (const b of $('nav').children) {
     if (b.dataset.tab === tab) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
     if (b.dataset.tab === 'reports') { b.textContent = reports.length ? 'Sorunlar (' + reports.length + ')' : 'Sorunlar'; b.className = reports.length ? 'alert' : ''; }
@@ -227,7 +230,12 @@ function draw(stale) {
     const b = el('button', on ? 'close' : 'open', on ? 'KAPAT' : 'AÇ');
     b.disabled = busy;
     b.onclick = () => toggle(code, !on);
-    card.append(top, dl, b);
+    const pair = el('div', 'pair'), t = el('button', '', 'Süre ver'), m = el('button', '', 'Günlük sınır');
+    t.disabled = m.disabled = busy;
+    t.onclick = () => askTime(code);
+    m.onclick = () => askLimit(code);
+    pair.append(t, m);
+    card.append(top, dl, pair, b);
     box.append(card);
   }
 
@@ -242,7 +250,7 @@ function draw(stale) {
     const b = el('button', '', 'Çözüldü');
     b.onclick = async () => {
       b.disabled = true;
-      try { await api(S.boxToken, '/repos/' + S.repo + '/issues/' + r.no, 'PATCH', { state: 'closed' }); reports = reports.filter(x => x !== r); draw(); say('Kaldırıldı.'); }
+      try { await api(S.boxToken, '/repos/' + S.repo + '/issues/' + r.no, 'PATCH', { state: 'closed' }); gone.add(r.no); reports = reports.filter(x => x.no !== r.no); draw(); say('Kaldırıldı.'); }
       catch (e) { b.disabled = false; say('Kaldırılamadı: ' + e.message, true); }
     };
     card.append(b);
@@ -261,6 +269,104 @@ function toggle(code, on) {
   }, who + (on ? ' AÇILDI.' : ' KAPATILDI.'));
 }
 
+// ---- Süre ve günlük sınır
+const LONG = { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' };
+let asked = '';
+const addTo = (f, ms) => Math.max(Date.now(), f.until || 0) + ms;
+function timeMs() { const n = Number($('time-n').value), h = n * Number($('time-unit').value); return Number.isInteger(n) && n > 0 && h <= 3650 * 24 ? h * 3600000 : 0; }
+function timeView() {
+  const f = list.devices[asked], ms = timeMs(), left = f.until > Date.now();
+  $('time-now').textContent = 'Şu anki bitiş: ' + (f.until ? clock(f.until, LONG) + (left ? '' : ' (doldu)') : 'süresiz');
+  $('time-new').textContent = ms ? 'Yeni bitiş: ' + clock(addTo(f, ms), LONG) : '1 saat ile 3650 gün arasında bir süre yaz.';
+  $('time-add').textContent = left ? 'Kalan süreye ekle' : 'Süreyi başlat';
+  $('time-add').disabled = $('time-set').disabled = !ms;
+  $('time-set').hidden = !left; $('time-free').hidden = !f.until;
+}
+function askTime(code) { asked = code; $('time-who').textContent = nameOf(code) + ': süre ver'; timeView(); $('time').showModal(); }
+$('time-n').oninput = $('time-unit').onchange = timeView;
+$('time-no').onclick = () => $('time').close();
+function device(l, code) { const f = l.devices[code]; if (!f) throw new Error('Bu arkadaş listeden silinmiş.'); return f; }
+function giveTime(until, done) {
+  const code = asked;
+  $('time').close();
+  change(l => { const f = device(l, code); f.on = true; f.until = until(f); }, nameOf(code) + done);
+}
+$('time-add').onclick = () => { const ms = timeMs(), t = $('time-n').value + ' ' + $('time-unit').selectedOptions[0].text; giveTime(f => addTo(f, ms), ' için ' + t + (list.devices[asked].until > Date.now() ? ' eklendi.' : ' süre verildi.')); };
+$('time-set').onclick = () => { const ms = timeMs(); giveTime(() => Date.now() + ms, ' için süre şimdiden başlatıldı.'); };
+$('time-free').onclick = () => giveTime(() => 0, ' süresiz açıldı.');
+function askLimit(code) { asked = code; $('limit-who').textContent = nameOf(code) + ': günlük sınır'; $('limit-n').value = list.devices[code].limit || 0; $('limit').showModal(); }
+$('limit-no').onclick = () => $('limit').close();
+$('limit-ok').onclick = () => {
+  const code = asked, v = $('limit-n').value.trim(), n = Number(v);
+  if (!v || !Number.isInteger(n) || n < 0 || n > 10000) { $('limit-n').focus(); return; }
+  $('limit').close();
+  change(l => { device(l, code).limit = n; }, nameOf(code) + (n ? ' günde en çok ' + n + ' ilan verebilir.' : ' için sınır kaldırıldı.'));
+};
+
+// ---- Bildirim: abonelik Admin anahtarıyla imzalanıp gizli kutuya konur, bildirimi oradaki otomatik iş gönderir.
+const saved = () => JSON.parse(localStorage.getItem('bildirim') || 'null');
+const canPush = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+const worker = canPush ? navigator.serviceWorker.register('sw.js').then(() => navigator.serviceWorker.ready) : null;
+if (worker) worker.catch(() => {});
+async function keepNames() { try { if (saved()) await (await caches.open('takip')).put('./adlar', new Response(JSON.stringify(names))); } catch (e) { /* bildirimde kod görünür */ } }
+function alertsView() {
+  const o = saved(), denied = canPush && Notification.permission === 'denied';
+  $('alerts-state').textContent = !canPush ? 'Bu telefonda bildirim desteklenmiyor. iOS 16.4 ya da üstü gerekir ve uygulama ana ekrandan açılmalı.'
+    : denied ? 'Bildirim izni kapalı. iPhone\'da Ayarlar > Bildirimler > Takip Admin\'den izin ver.' : o ? 'Bildirimler açık. Seçimi değiştirirsen Kaydet\'e dokun.' : 'Bildirimler kapalı.';
+  $('alerts-on').textContent = o ? 'Kaydet' : 'Bildirimleri aç';
+  $('alerts-on').disabled = !canPush || denied;
+  $('alerts-off').hidden = !o;
+  if (o) for (const x of $('kinds').querySelectorAll('input')) x.checked = o.kinds.includes(x.value);
+}
+async function sendSub(s, sub, kinds) {
+  const p = JSON.stringify({ at: Date.now(), sub: sub, kinds: kinds });
+  const sig = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', s.sign, enc.encode(p));
+  const made = await api(s.boxToken, '/repos/' + s.repo + '/issues', 'POST', { title: 'Telefon', body: JSON.stringify({ p: p, s: b64(sig) }) });
+  await api(s.boxToken, '/repos/' + s.repo + '/issues/' + made.number, 'PATCH', { state: 'closed' }).catch(() => {});
+}
+async function subscribe() {
+  const push = (await worker).pushManager;
+  return await push.getSubscription() || push.subscribe({ userVisibleOnly: true, applicationServerKey: PUSH });
+}
+$('alerts-on').onclick = async () => {
+  const s = S, kinds = [...$('kinds').querySelectorAll('input:checked')].map(x => x.value);
+  if (!s.repo || !s.boxToken) return say('Sorun kutusu bilgisayardaki Admin\'de kurulu değil.', true);
+  if (!kinds.length) return say('En az birini seç ya da bildirimleri kapat.', true);
+  $('alerts-on').disabled = true;
+  try {
+    if (await Notification.requestPermission() !== 'granted') throw new Error('Bildirim izni verilmedi.');
+    say('Kaydediliyor…', false, true);
+    const sub = (await subscribe()).toJSON();
+    await sendSub(s, { endpoint: sub.endpoint, keys: sub.keys }, kinds);
+    localStorage.setItem('bildirim', JSON.stringify({ endpoint: sub.endpoint, kinds: kinds }));
+    keepNames();
+    say('Kaydedildi. Bir iki dakika içinde "Bildirimler açıldı" bildirimi gelecek.');
+  } catch (e) { say('Olmadı: ' + e.message, true); }
+  alertsView();
+};
+$('alerts-off').onclick = async () => {
+  $('alerts-off').disabled = true;
+  try {
+    await sendSub(S, null, []);
+    const sub = await (await worker).pushManager.getSubscription();
+    if (sub) await sub.unsubscribe();
+    localStorage.removeItem('bildirim'); await caches.delete('takip');
+    say('Bildirimler kapatıldı.');
+  } catch (e) { say('Olmadı: ' + e.message, true); }
+  $('alerts-off').disabled = false;
+  alertsView();
+};
+// iPhone aboneliği yenilediyse yeni adres kendiliğinden bildirilir.
+async function renewSub(s) {
+  const o = saved();
+  if (!o || !canPush || Notification.permission !== 'granted') return;
+  const sub = (await subscribe()).toJSON();
+  if (sub.endpoint === o.endpoint) return;
+  await sendSub(s, { endpoint: sub.endpoint, keys: sub.keys }, o.kinds);
+  localStorage.setItem('bildirim', JSON.stringify({ endpoint: sub.endpoint, kinds: o.kinds }));
+}
+if (canPush) navigator.serviceWorker.addEventListener('message', () => refresh());
+
 $('send').onclick = async () => {
   const t = $('note').value.replace(/\s+/g, ' ').trim();
   const cur = (list.note && list.note.t) || '';
@@ -271,11 +377,13 @@ $('send').onclick = async () => {
 for (const b of $('nav').children) b.onclick = () => {
   tab = b.dataset.tab;
   if (tab === 'note') $('note').value = (list && list.note && list.note.t) || '';
+  if (tab === 'alerts') alertsView();
   draw(); scrollTo(0, 0); refresh();
 };
 
 // ---- Kurulum ve kilit
 function start() {
+  for (const d of document.querySelectorAll('dialog')) if (d.open) d.close();
   S = null; list = null; names = {}; counts = {}; reports = []; seenAt = 0; boxError = ''; tab = 'friends';
   for (const x of ['friends', 'reports']) $('s-' + x).replaceChildren();
   $('note').value = '';
@@ -336,7 +444,7 @@ $('photo').onchange = async () => {
   } catch (e) { say('Fotoğraf açılamadı.', true); } finally { URL.revokeObjectURL(url); }
 };
 
-async function enter(s) { S = s; draw(); await refresh(true); }
+async function enter(s) { S = s; draw(); renewSub(s).catch(() => {}); await refresh(true); }
 $('s-pass').onsubmit = async e => {
   e.preventDefault();
   const p = $('p1').value, b = e.submitter || $('s-pass').querySelector('.main');
