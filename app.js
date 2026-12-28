@@ -126,7 +126,7 @@ async function loadBox(s) {
     try { m = await unseal(s, x.body); } catch (e) { /* okunamayan mesaj aşağıda belirtilir */ }
     if (!counter) { found.push({ no: x.number, at: Date.parse(x.created_at), code: m ? String(m.code || '') : '', v: m ? String(m.v || '') : '', text: m ? String(m.t || '') : '(Bu mesaj okunamadı.)', err: m ? String(m.err || '') : '' }); continue; }
     const at = Date.parse(x.updated_at);
-    if (m && m.day && (!c[m.code] || c[m.code].at < at)) c[m.code] = { at: at, day: m.day, n: Number(m.n) || 0, st: String(m.st || ''), v: String(m.v || '') };
+    if (m && m.day && (!c[m.code] || c[m.code].at < at)) c[m.code] = { at: at, day: m.day, n: Number(m.n) || 0, r: m.r == null ? -1 : Number(m.r) || 0, st: String(m.st || ''), v: String(m.v || '') };
   }
   if (s !== S) return;
   reports = found.filter(r => !gone.has(r.no)).sort((a, b) => b.at - a.at); counts = c; boxError = '';
@@ -203,6 +203,15 @@ function todayText(code, f) {
   const n = r.day === today() ? r.n : 0;
   return f.limit ? n + ' / ' + f.limit + (n >= f.limit ? ', doldu' : ', ' + (f.limit - n) + ' kaldı') : n + ' ilan';
 }
+// Süresi bitmemişken yeniden verilenler; ayrı sayılır. Sınır yazılmamışsa 5'tir.
+const renewOf = f => f.renew == null ? 5 : f.renew;
+function renewText(code, f) {
+  const r = counts[code], max = renewOf(f);
+  if (!max) return 'Kapalı';
+  if (!r || r.r < 0) return 'Sınır ' + max;
+  const n = r.day === today() ? r.r : 0;
+  return n + ' / ' + max + (n >= max ? ', doldu' : ', ' + (max - n) + ' kaldı');
+}
 function seenText(code) {
   const r = counts[code];
   if (!r) return '-';
@@ -244,7 +253,7 @@ function draw(stale) {
     const card = el('div', 'card'), top = el('div', 'top');
     top.append(el('span', 'name', nameOf(code)), el('span', on ? 'pill on' : 'pill', on ? 'AÇIK' : f.on ? 'SÜRESİ DOLDU' : 'KAPALI'));
     const dl = el('dl');
-    for (const [a, b] of [['Bugün verdiği', todayText(code, f)], ['Son görülme', seenText(code)], ['Program', stateText(code, f)],
+    for (const [a, b] of [['Bugün verdiği', todayText(code, f)], ['Süresi bitmemiş', renewText(code, f)], ['Son görülme', seenText(code)], ['Program', stateText(code, f)],
       ['Bitiş', f.until ? clock(f.until, { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : 'Süresiz']]) dl.append(el('dt', '', a), el('dd', '', b));
     const b = el('button', on ? 'close' : 'open', on ? 'KAPAT' : 'AÇ');
     b.disabled = busy;
@@ -320,13 +329,14 @@ function giveTime(until, done) {
 $('time-add').onclick = () => { const ms = timeMs(), t = $('time-n').value + ' ' + $('time-unit').selectedOptions[0].text; giveTime(f => addTo(f, ms), ' için ' + t + (list.devices[asked].until > Date.now() ? ' eklendi.' : ' süre verildi.')); };
 $('time-set').onclick = () => { const ms = timeMs(); giveTime(() => Date.now() + ms, ' için süre şimdiden başlatıldı.'); };
 $('time-free').onclick = () => giveTime(() => 0, ' süresiz açıldı.');
-function askLimit(code) { asked = code; $('limit-who').textContent = nameOf(code) + ': günlük sınır'; $('limit-n').value = list.devices[code].limit || 0; $('limit').showModal(); }
+function askLimit(code) { asked = code; $('limit-who').textContent = nameOf(code) + ': günlük sınır'; $('limit-n').value = list.devices[code].limit || 0; $('limit-r').value = renewOf(list.devices[code]); $('limit').showModal(); }
 $('limit-no').onclick = () => $('limit').close();
 $('limit-ok').onclick = () => {
-  const code = asked, v = $('limit-n').value.trim(), n = Number(v);
+  const code = asked, v = $('limit-n').value.trim(), n = Number(v), w = $('limit-r').value.trim(), m = Number(w);
   if (!v || !Number.isInteger(n) || n < 0 || n > 10000) { $('limit-n').focus(); return; }
+  if (!w || !Number.isInteger(m) || m < 0 || m > 10000) { $('limit-r').focus(); return; }
   $('limit').close();
-  change(l => { device(l, code).limit = n; }, nameOf(code) + (n ? ' günde en çok ' + n + ' ilan verebilir.' : ' için sınır kaldırıldı.'));
+  change(l => { const f = device(l, code); f.limit = n; f.renew = m; }, nameOf(code) + (n ? ' günde en çok ' + n + ' ilan verebilir' : ' için sınır yok') + (m ? ', süresi bitmemişlerden en çok ' + m + '.' : ', süresi bitmemişleri veremez.'));
 };
 
 // ---- Arkadaş ekleme
