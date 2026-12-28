@@ -39,7 +39,8 @@ async function openSetup(raw) {
   const priv = Object.assign({ d: url64(d, 256), p: url64(p, 128), q: url64(q, 128), dp: url64(d % (p - 1n), 128), dq: url64(d % (q - 1n), 128), qi: url64(inverse(q, p), 128) }, pub);
   const SIGN = { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' };
   return {
-    token, gist, owner, repo, boxToken,
+    token, gist, owner, repo, boxToken, pub,
+    seal: await crypto.subtle.importKey('jwk', pub, { name: 'RSA-OAEP', hash: 'SHA-1' }, false, ['encrypt']),
     sign: await crypto.subtle.importKey('jwk', priv, SIGN, false, ['sign']),
     verify: await crypto.subtle.importKey('jwk', pub, SIGN, false, ['verify']),
     open: await crypto.subtle.importKey('jwk', priv, { name: 'RSA-OAEP', hash: 'SHA-1' }, false, ['decrypt'])
@@ -67,6 +68,12 @@ async function unseal(s, body) {
   const k = await crypto.subtle.decrypt({ name: 'RSA-OAEP' }, s.open, un64(o.k));
   const aes = await crypto.subtle.importKey('raw', k, 'AES-CBC', false, ['decrypt']);
   return JSON.parse(dec.decode(await crypto.subtle.decrypt({ name: 'AES-CBC', iv: un64(o.iv) }, aes, un64(o.d))));
+}
+
+async function seal(s, data) {
+  const raw = crypto.getRandomValues(new Uint8Array(32)), iv = crypto.getRandomValues(new Uint8Array(16));
+  const aes = await crypto.subtle.importKey('raw', raw, 'AES-CBC', false, ['encrypt']);
+  return JSON.stringify({ k: b64(await crypto.subtle.encrypt({ name: 'RSA-OAEP' }, s.seal, raw)), iv: b64(iv), d: b64(await crypto.subtle.encrypt({ name: 'AES-CBC', iv: iv }, aes, enc.encode(JSON.stringify(data)))) });
 }
 
 // ---- GitHub
@@ -97,7 +104,7 @@ async function loadList(s) {
   catch (e) { throw new Error(/^(GitHub|Liste)/.test(e.message) ? e.message : 'İnternete ulaşılamadı.'); }
   if (s !== S) return;
   if (!list || l.issued >= list.issued) list = l;
-  try { const n = await unseal(s, await rawFile(s, 'adlar.json')); if (s === S) { names = n; keepNames(); } } catch (e) { /* ad yoksa kod görünür */ }
+  try { const n = await unseal(s, await rawFile(s, 'adlar.json')); if (s === S) { names = Object.assign({}, names, n); keepNames(); } } catch (e) { /* ad yoksa kod görünür */ }
 }
 
 async function loadBox(s) {
@@ -135,7 +142,8 @@ async function refresh(loud) {
 }
 
 // En son listeyi okur, değiştirir, imzalar, yayınlar. Bilgisayarda yapılan değişiklikler böylece korunur.
-async function change(edit, done) {
+// add: yeni arkadaşın { kod: ad } kaydı.
+async function change(edit, done, add) {
   if (busy || !S) return;
   busy = true;
   const s = S;
@@ -149,7 +157,10 @@ async function change(edit, done) {
     l.issued = Math.max(Date.now(), l.issued + 1);
     const p = JSON.stringify(l);
     const sig = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', s.sign, enc.encode(p));
-    await api(s.token, '/gists/' + s.gist, 'PATCH', { files: { 'lisans.json': { content: JSON.stringify({ p: p, s: b64(sig) }) } } });
+    const files = { 'lisans.json': { content: JSON.stringify({ p: p, s: b64(sig) }) } };
+    if (add) files['adlar.json'] = { content: await seal(s, Object.assign(g.files['adlar.json'] ? await unseal(s, g.files['adlar.json'].content) : {}, add)) };
+    await api(s.token, '/gists/' + s.gist, 'PATCH', { files: files });
+    if (add) { Object.assign(names, add); keepNames(); }
     list = l;
     draw();
     say(done + ' Yayına çıkması bekleniyor…', false, true);
@@ -239,6 +250,13 @@ function draw(stale) {
     box.append(card);
   }
 
+  const more = el('div', 'pair'), plus = el('button', 'main', 'Arkadaş ekle'), pack = el('button', '', 'Paketi gönder');
+  plus.disabled = pack.disabled = busy;
+  plus.onclick = askAdd;
+  pack.onclick = makePack;
+  more.append(plus, pack);
+  box.append(more);
+
   const rep = $('s-reports');
   rep.replaceChildren();
   if (boxError) rep.append(el('p', 'err', boxError));
@@ -301,6 +319,86 @@ $('limit-ok').onclick = () => {
   if (!v || !Number.isInteger(n) || n < 0 || n > 10000) { $('limit-n').focus(); return; }
   $('limit').close();
   change(l => { device(l, code).limit = n; }, nameOf(code) + (n ? ' günde en çok ' + n + ' ilan verebilir.' : ' için sınır kaldırıldı.'));
+};
+
+// ---- Arkadaş ekleme
+function askAdd() { $('add-name').value = $('add-code').value = $('add-err').textContent = ''; $('add-limit').value = '0'; $('add').showModal(); }
+$('add-no').onclick = () => $('add').close();
+$('add-ok').onclick = () => {
+  const name = $('add-name').value.replace(/\s+/g, ' ').trim(), raw = $('add-code').value.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const v = $('add-limit').value.trim(), n = Number(v), code = raw.slice(0, 4) + '-' + raw.slice(4);
+  const bad = !name ? 'Adını yaz.' : raw.length !== 8 ? 'Kod 8 karakter olmalı.' : list.devices[code] ? 'Bu kod zaten listede.' : !v || !Number.isInteger(n) || n < 0 || n > 10000 ? 'Sınır 0 ile 10000 arasında olmalı.' : '';
+  $('add-err').textContent = bad;
+  if (bad) return;
+  $('add').close();
+  change(l => {
+    if (l.devices[code]) throw new Error('Bu kod zaten listede.');
+    l.devices[code] = { on: true, until: 0, limit: n };
+  }, name + ' eklendi ve açıldı.', { [code]: name });
+};
+
+// ---- Arkadaş paketi: yayındaki imzalı sürüm indirilir, içine yalnızca doğrulama bilgisi (lisans.json) eklenir.
+function crc32(b) {
+  let c = ~0;
+  for (const x of b) { c ^= x; for (let i = 0; i < 8; i++) c = c >>> 1 ^ (c & 1 ? 0xEDB88320 : 0); }
+  return ~c >>> 0;
+}
+function zipAdd(zip, name, data) {
+  const v = new DataView(zip.buffer, zip.byteOffset, zip.length);
+  let e = zip.length - 22;
+  while (e >= 0 && v.getUint32(e, true) !== 0x06054b50) e--;
+  if (e < 0) throw new Error('Paket bozuk.');
+  const count = v.getUint16(e + 10, true), size = v.getUint32(e + 12, true), at = v.getUint32(e + 16, true);
+  const n = enc.encode(name), d = new Date();
+  const time = d.getHours() << 11 | d.getMinutes() << 5 | d.getSeconds() >> 1, day = d.getFullYear() - 1980 << 9 | d.getMonth() + 1 << 5 | d.getDate();
+  const common = new DataView(new ArrayBuffer(26));   // sürüm, bayrak, yöntem, saat, gün, crc, boylar, ad boyu, ek boyu
+  [[0, 20], [6, time], [8, day], [22, n.length]].forEach(([o, x]) => common.setUint16(o, x, true));
+  [[10, crc32(data)], [14, data.length], [18, data.length]].forEach(([o, x]) => common.setUint32(o, x, true));
+  const shared = new Uint8Array(common.buffer);
+  const tail = new DataView(new ArrayBuffer(14));     // açıklama, disk, öznitelikler, yerel başlığın yeri
+  tail.setUint32(10, at, true);
+  const end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0, 0x06054b50, true); end.setUint16(8, count + 1, true); end.setUint16(10, count + 1, true);
+  end.setUint32(12, size + 46 + n.length, true); end.setUint32(16, at + 30 + n.length + data.length, true);
+  const parts = [zip.subarray(0, at), [0x50, 0x4b, 3, 4], shared, n, data, zip.subarray(at, at + size), [0x50, 0x4b, 1, 2, 20, 0], shared, new Uint8Array(tail.buffer), n, new Uint8Array(end.buffer)];
+  const out = new Uint8Array(parts.reduce((a, p) => a + p.length, 0));
+  let o = 0;
+  for (const p of parts) { out.set(p, o); o += p.length; }
+  return out;
+}
+async function buildPack(s) {
+  const l = await readList(s, await rawFile(s, 'lisans.json'));
+  if (!l.update) throw new Error('Yayınlanmış sürüm yok. Bilgisayardaki Admin\'de "Güncellemeyi yayınla"ya bas.');
+  const zip = un64((await rawFile(s, 'guncelleme.txt')).trim());
+  if (b64(await crypto.subtle.digest('SHA-256', zip)) !== l.update.sha) throw new Error('İnen paket doğrulanamadı. Birkaç dakika sonra tekrar dene.');
+  const cfg = JSON.stringify({ url: RAW + s.owner + '/' + s.gist + '/raw/lisans.json', key: s.pub });
+  return { v: l.update.v, file: new File([zipAdd(zip, 'eklenti/lisans.json', enc.encode(cfg))], 'SahibindenTakip-Arkadas.zip', { type: 'application/zip' }) };
+}
+let pack = null;
+async function makePack() {
+  pack = null;
+  $('pack-go').disabled = true;
+  $('pack-text').textContent = 'Hazırlanıyor…';
+  $('pack').showModal();
+  try {
+    const p = await buildPack(S);
+    pack = p;
+    $('pack-text').textContent = 'Hazır: sürüm ' + p.v + '. Paylaş\'a dokun, WhatsApp\'ı seç. Telefonda saklamak istersen "Dosyalara Kaydet"i seç. Arkadaşın kurunca sana 8 harfli kodunu gönderecek; onu "Arkadaş ekle" ile gir.';
+    $('pack-go').disabled = false;
+  } catch (e) { $('pack-text').textContent = 'Hazırlanamadı: ' + (/^(GitHub|Liste|Yayın|İnen|Paket)/.test(e.message) ? e.message : 'İnternete ulaşılamadı.'); }
+}
+$('pack-no').onclick = () => $('pack').close();
+$('pack-go').onclick = async () => {
+  const data = { files: [pack.file] };
+  if (navigator.canShare && navigator.canShare(data)) {
+    try { await navigator.share(data); return; }
+    catch (e) { if (e.name === 'AbortError') return; }
+  }
+  // Paylaşma ekranı zip kabul etmezse dosya olarak iner.
+  const a = el('a'), url = URL.createObjectURL(pack.file);
+  a.href = url; a.download = pack.file.name; a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+  $('pack-text').textContent = 'Paylaşma ekranı açılmadı, dosya indiriliyor. Açılan sayfadaki Paylaş simgesinden ya da Dosyalar uygulamasından gönder.';
 };
 
 // ---- Bildirim: abonelik Admin anahtarıyla imzalanıp gizli kutuya konur, bildirimi oradaki otomatik iş gönderir.

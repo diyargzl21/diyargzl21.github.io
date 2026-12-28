@@ -94,6 +94,21 @@
   <button id="time-free">Süresiz yap</button>
   <button id="time-no" class="plain">Vazgeç</button>
 </dialog>
+<dialog id="add" aria-labelledby="add-h">
+  <h2 id="add-h">Arkadaş ekle</h2>
+  <label>Adı<input id="add-name" type="text" maxlength="60" autocomplete="off"></label>
+  <label>Programının gösterdiği kod<input id="add-code" type="text" maxlength="12" placeholder="ABCD-EFGH" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false"></label>
+  <label>Günde en çok kaç ilan? (0 = sınırsız)<input id="add-limit" type="number" inputmode="numeric" min="0" max="10000" value="0"></label>
+  <p id="add-err" class="err" role="alert"></p>
+  <button id="add-ok" class="main">Ekle ve aç</button>
+  <button id="add-no" class="plain">Vazgeç</button>
+</dialog>
+<dialog id="pack" aria-labelledby="pack-h">
+  <h2 id="pack-h">Paketi gönder</h2>
+  <p id="pack-text"></p>
+  <button id="pack-go" class="main">Paylaş</button>
+  <button id="pack-no" class="plain">Kapat</button>
+</dialog>
 <dialog id="limit" aria-labelledby="limit-who">
   <h2 id="limit-who"></h2>
   <label>Günde en çok kaç ilan? (0 = sınırsız)<input id="limit-n" type="number" inputmode="numeric" min="0" max="10000"></label>

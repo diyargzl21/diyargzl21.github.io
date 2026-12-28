@@ -32,4 +32,4 @@ fieldset { border:0; padding:0; margin:16px 0 0; } legend { font-weight:600; pad
 .check { display:flex; gap:12px; align-items:flex-start; min-height:44px; } .check input { width:22px; height:22px; margin:1px 0 0; flex:none; accent-color:var(--green); }
 dialog { width:min(92vw,440px); border:0; border-radius:16px; padding:20px; color:var(--ink); } dialog::backdrop { background:rgba(0,0,0,.5); }
 .row { display:flex; gap:12px; } .row label { flex:1; }
-input[type=number],select { font:inherit; width:100%; height:48px; padding:0 12px; margin-top:4px; border:1px solid #b9b9b0; border-radius:10px; background:#fff; color:var(--ink); }
+input[type=number],input[type=text]:not(.user),select { font:inherit; width:100%; height:48px; padding:0 12px; margin-top:4px; border:1px solid #b9b9b0; border-radius:10px; background:#fff; color:var(--ink); }
