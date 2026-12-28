@@ -20,7 +20,7 @@ const un64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
 
 let fresh = null;    // yeni okunan, henüz şifrelenmemiş kurulum
 let S = null;        // açık oturum: anahtarlar ve bağlantı
-let list = null, names = {}, counts = {}, reports = [], seenAt = 0, boxError = '';
+let list = null, names = {}, prices = {}, counts = {}, reports = [], seenAt = 0, boxError = '';
 let tab = 'friends', busy = false, hiddenAt = 0, sayTimer = 0;
 
 // ---- Anahtar
@@ -106,12 +106,16 @@ async function rawFile(s, name) {
   return r.text();
 }
 
+// Aylık fiyatlar { kod: 'TL' } imzalı listenin içinde şifreli durur; yalnızca bu telefon ve Admin açar.
+const openPrices = async (s, l) => l.prices ? unseal(s, l.prices) : {};
 async function loadList(s) {
   let l;
   try { l = await readList(s, await rawFile(s, 'lisans.json')); }
   catch (e) { throw new Error(/^(GitHub|Liste)/.test(e.message) ? e.message : 'İnternete ulaşılamadı.'); }
   if (s !== S) return;
-  if (!list || l.issued >= list.issued) list = l;
+  const tl = await openPrices(s, l).catch(() => ({}));
+  if (s !== S) return;
+  if (!list || l.issued >= list.issued) { list = l; prices = tl; }
   try { const n = await unseal(s, await rawFile(s, 'adlar.json')); if (s === S) { names = Object.assign({}, names, n); keepNames(); } } catch (e) { /* ad yoksa kod görünür */ }
 }
 
@@ -150,8 +154,8 @@ async function refresh(loud) {
 }
 
 // En son listeyi okur, değiştirir, imzalar, yayınlar. Bilgisayarda yapılan değişiklikler böylece korunur.
-// add: yeni arkadaşın { kod: ad } kaydı.
-async function change(edit, done, add) {
+// add: yeni arkadaşın { kod: ad } kaydı. price: değişen { kod: 'TL' } kaydı.
+async function change(edit, done, add, price) {
   if (busy || !S) return;
   busy = true;
   const s = S;
@@ -161,7 +165,9 @@ async function change(edit, done, add) {
     const g = await api(s.token, '/gists/' + s.gist);
     if (!g.files || !g.files['lisans.json']) throw new Error('Liste bulunamadı.');
     const l = await readList(s, g.files['lisans.json'].content);
+    const tl = await openPrices(s, l);
     edit(l);
+    if (price) { Object.assign(tl, price); l.prices = await seal(s, tl); }
     l.issued = Math.max(Date.now(), l.issued + 1);
     const p = JSON.stringify(l);
     const sig = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', s.sign, enc.encode(p));
@@ -170,6 +176,7 @@ async function change(edit, done, add) {
     await api(s.token, '/gists/' + s.gist, 'PATCH', { files: files });
     if (add) { Object.assign(names, add); keepNames(); }
     list = l;
+    prices = tl;
     draw();
     say(done + ' Yayına çıkması bekleniyor…', false, true);
     let live = false;
@@ -253,7 +260,7 @@ function draw(stale) {
     const card = el('div', 'card'), top = el('div', 'top');
     top.append(el('span', 'name', nameOf(code)), el('span', on ? 'pill on' : 'pill', on ? 'AÇIK' : f.on ? 'SÜRESİ DOLDU' : 'KAPALI'));
     const dl = el('dl');
-    for (const [a, b] of [['Paket', f.plan ? f.plan + (planOf(f.plan) ? ' ' + planOf(f.plan)[1] : '') : 'Seçilmedi'], ['Bugün verdiği', todayText(code, f)], ['Süresi bitmemiş', renewText(code, f)], ['Son görülme', seenText(code)], ['Program', stateText(code, f)],
+    for (const [a, b] of [['Paket', f.plan ? f.plan + (planOf(f.plan) ? ' ' + planOf(f.plan)[1] : '') : 'Seçilmedi'], ['Aylık fiyat', priceText(code, f)], ['Bugün verdiği', todayText(code, f)], ['Süresi bitmemiş', renewText(code, f)], ['Son görülme', seenText(code)], ['Program', stateText(code, f)],
       ['Bitiş', f.until ? clock(f.until, { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : 'Süresiz']]) dl.append(el('dt', '', a), el('dd', '', b));
     const b = el('button', on ? 'close' : 'open', on ? 'KAPAT' : 'AÇ');
     b.disabled = busy;
@@ -342,14 +349,18 @@ $('limit-ok').onclick = () => {
   change(l => { const f = device(l, code); f.limit = n; f.renew = m; }, nameOf(code) + (n ? ' günde en çok ' + n + ' ilan verebilir' : ' için sınır yok') + (m ? ', süresi bitmemişlerden en çok ' + m + '.' : ', süresi bitmemişleri veremez.'));
 };
 
-// ---- Paketler: ad, günlük sınır, süresi bitmemiş sınırı, gün. Fiyat yalnızca bilgisayardaki Admin'de durur.
-const PLANS = [['Deneme', 5, 2, 2], ['Başlangıç', 15, 5, 30], ['Standart', 30, 10, 30], ['Ekstra', 50, 15, 30], ['Plus', 60, 20, 30], ['Pro', 100, 35, 30], ['Max', 200, 100, 30]];
+// ---- Paketler: ad, günlük sınır, süresi bitmemiş sınırı, gün, liste fiyatı (TL). Kişinin gerçek fiyatı listede şifreli durur.
+const PLANS = [['Deneme', 5, 2, 2, 0], ['Başlangıç', 15, 5, 30, 1500], ['Standart', 30, 10, 30, 2700], ['Ekstra', 50, 15, 30, 4200], ['Plus', 60, 20, 30, 4800], ['Pro', 100, 35, 30, 7000], ['Max', 200, 100, 30, 12000]];
 for (const id of ['add-plan', 'plan-n']) {
   $(id).append(new Option('Paket seç', ''));
   for (const p of PLANS) $(id).append(new Option('Günde ' + p[1] + ' ilan - ' + p[0], p[0]));
 }
 const planOf = name => PLANS.find(p => p[0] === name);
 const showPlan = id => { const p = planOf($(id).value); $(id + '-info').textContent = p ? 'Ayrıca günde ' + p[2] + ' süresi bitmemiş ilan' : ''; };
+const money = n => Number(n).toLocaleString('tr-TR') + ' TL';
+const priceText = (code, f) => Number(prices[code]) > 0 ? money(prices[code]) : f.plan === 'Deneme' ? 'Ücretsiz' : 'Yazılmadı';
+const readPrice = v => v.replace(/[\s.]|TL/gi, '') || '0';   // "2.400 TL" -> "2400"
+const badPrice = v => !/^\d{1,8}$/.test(readPrice(v));
 const badDays = v => !/^\d{1,4}$/.test(v) || Number(v) > 3650;
 const untilOf = v => Number(v) ? Date.now() + Number(v) * 86400000 : 0;
 function askPlan(code) {
@@ -358,18 +369,20 @@ function askPlan(code) {
   $('plan-who').textContent = nameOf(code) + ': paket';
   $('plan-n').value = planOf(f.plan) ? f.plan : '';
   $('plan-days').value = $('plan-err').textContent = '';
+  $('plan-tl').value = Number(prices[code]) > 0 ? prices[code] : '';
   showPlan('plan-n');
   $('plan').showModal();
 }
 $('plan-n').onchange = () => {
   showPlan('plan-n');
   const p = planOf($('plan-n').value), old = list.devices[asked].plan;
+  if (p) $('plan-tl').value = p[0] === old ? prices[asked] || '' : p[4];
   $('plan-days').value = p && p[0] !== old && (p[0] === 'Deneme' || old === 'Deneme') ? p[3] : '';
 };
 $('plan-no').onclick = () => $('plan').close();
 $('plan-ok').onclick = () => {
-  const code = asked, p = planOf($('plan-n').value), d = $('plan-days').value.trim();
-  $('plan-err').textContent = !p ? 'Bir paket seç.' : d && badDays(d) ? 'Gün 0 ile 3650 arasında olmalı.' : '';
+  const code = asked, p = planOf($('plan-n').value), d = $('plan-days').value.trim(), tl = $('plan-tl').value;
+  $('plan-err').textContent = !p ? 'Bir paket seç.' : badPrice(tl) ? 'Fiyatı yalnızca sayıyla yaz. Örnek: 2500' : d && badDays(d) ? 'Gün 0 ile 3650 arasında olmalı.' : '';
   if ($('plan-err').textContent) return;
   $('plan').close();
   change(l => {
@@ -377,24 +390,24 @@ $('plan-ok').onclick = () => {
     if (f.plan !== p[0]) { f.limit = p[1]; f.renew = p[2]; }
     f.plan = p[0];
     if (d) { f.on = true; f.until = untilOf(d); }
-  }, nameOf(code) + ': ' + p[0] + ' paketi.');
+  }, nameOf(code) + ': ' + p[0] + ' paketi.', null, { [code]: readPrice(tl) });
 };
 
 // ---- Arkadaş ekleme
-$('add-plan').onchange = () => { showPlan('add-plan'); const p = planOf($('add-plan').value); $('add-days').value = p ? p[3] : ''; };
-function askAdd() { $('add-name').value = $('add-code').value = $('add-err').textContent = ''; $('add-plan').value = $('add-days').value = ''; showPlan('add-plan'); $('add').showModal(); }
+$('add-plan').onchange = () => { showPlan('add-plan'); const p = planOf($('add-plan').value); $('add-days').value = p ? p[3] : ''; $('add-tl').value = p ? p[4] : ''; };
+function askAdd() { $('add-name').value = $('add-code').value = $('add-err').textContent = ''; $('add-plan').value = $('add-days').value = $('add-tl').value = ''; showPlan('add-plan'); $('add').showModal(); }
 $('add-no').onclick = () => $('add').close();
 $('add-ok').onclick = () => {
   const name = $('add-name').value.replace(/\s+/g, ' ').trim(), raw = $('add-code').value.toUpperCase().replace(/[^A-Z0-9]/g, '');
-  const p = planOf($('add-plan').value), d = $('add-days').value.trim(), code = raw.slice(0, 4) + '-' + raw.slice(4);
-  const bad = !name ? 'Adını yaz.' : raw.length !== 8 ? 'Kod 8 karakter olmalı.' : list.devices[code] ? 'Bu kod zaten listede.' : !p ? 'Bir paket seç.' : badDays(d) ? 'Gün 0 ile 3650 arasında olmalı.' : '';
+  const p = planOf($('add-plan').value), d = $('add-days').value.trim(), tl = $('add-tl').value, code = raw.slice(0, 4) + '-' + raw.slice(4);
+  const bad = !name ? 'Adını yaz.' : raw.length !== 8 ? 'Kod 8 karakter olmalı.' : list.devices[code] ? 'Bu kod zaten listede.' : !p ? 'Bir paket seç.' : badPrice(tl) ? 'Fiyatı yalnızca sayıyla yaz. Örnek: 2500' : badDays(d) ? 'Gün 0 ile 3650 arasında olmalı.' : '';
   $('add-err').textContent = bad;
   if (bad) return;
   $('add').close();
   change(l => {
     if (l.devices[code]) throw new Error('Bu kod zaten listede.');
     l.devices[code] = { on: true, until: untilOf(d), limit: p[1], renew: p[2], plan: p[0] };
-  }, name + ' eklendi ve açıldı.', { [code]: name });
+  }, name + ' eklendi ve açıldı.', { [code]: name }, { [code]: readPrice(tl) });
 };
 
 // ---- Arkadaş paketi: yayındaki imzalı sürüm indirilir, içine yalnızca doğrulama bilgisi (lisans.json) eklenir.
@@ -555,7 +568,7 @@ for (const b of $('nav').children) b.onclick = () => {
 // ---- Kurulum ve kilit
 function start() {
   for (const d of document.querySelectorAll('dialog')) if (d.open) d.close();
-  S = null; list = null; names = {}; counts = {}; reports = []; seenAt = 0; boxError = ''; tab = 'friends';
+  S = null; list = null; names = {}; prices = {}; counts = {}; reports = []; seenAt = 0; boxError = ''; tab = 'friends';
   for (const x of ['friends', 'reports']) $('s-' + x).replaceChildren();
   $('note').value = '';
   $('title').textContent = 'Takip Admin'; $('sub').textContent = '';
