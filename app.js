@@ -384,24 +384,37 @@ function zipAdd(zip, name, data) {
   for (const p of parts) { out.set(p, o); o += p.length; }
   return out;
 }
+// Kurulum videosu bu sayfanın yanında durur, güncelleme yayınına girmez. İnmezse paket videosuz hazırlanır.
+async function fetchVideo() {
+  const stop = new AbortController(), t = setTimeout(() => stop.abort(), 90000);
+  try {
+    const r = await fetch('Kurulum-Videosu.mp4?v=' + VER, { signal: stop.signal });
+    const b = r.ok ? new Uint8Array(await r.arrayBuffer()) : null;
+    return b && b.length > 100000 && dec.decode(b.subarray(4, 8)) === 'ftyp' ? b : null;
+  } catch (e) { return null; } finally { clearTimeout(t); }
+}
 async function buildPack(s) {
+  const video = fetchVideo();
   const l = await readList(s, await rawFile(s, 'lisans.json'));
   if (!l.update) throw new Error('Yayınlanmış sürüm yok. Bilgisayardaki Admin\'de "Güncellemeyi yayınla"ya bas.');
   const zip = un64((await rawFile(s, 'guncelleme.txt')).trim());
   if (b64(await crypto.subtle.digest('SHA-256', zip)) !== l.update.sha) throw new Error('İnen paket doğrulanamadı. Birkaç dakika sonra tekrar dene.');
   const cfg = JSON.stringify({ url: RAW + s.owner + '/' + s.gist + '/raw/lisans.json', key: s.pub });
-  return { v: l.update.v, file: new File([zipAdd(zip, 'eklenti/lisans.json', enc.encode(cfg))], 'SahibindenTakip-Arkadas.zip', { type: 'application/zip' }) };
+  const mp4 = await video;
+  let out = zipAdd(zip, 'eklenti/lisans.json', enc.encode(cfg));
+  if (mp4) out = zipAdd(out, 'Kurulum-Videosu.mp4', mp4);
+  return { v: l.update.v, video: !!mp4, file: new File([out], 'SahibindenTakip-Arkadas.zip', { type: 'application/zip' }) };
 }
 let pack = null;
 async function makePack() {
   pack = null;
   $('pack-go').disabled = true;
-  $('pack-text').textContent = 'Hazırlanıyor…';
+  $('pack-text').textContent = 'Hazırlanıyor… Kurulum videosu da iniyor, internetine göre biraz sürebilir.';
   $('pack').showModal();
   try {
     const p = await buildPack(S);
     pack = p;
-    $('pack-text').textContent = 'Hazır: sürüm ' + p.v + '. Paylaş\'a dokun, WhatsApp\'ı seç. Telefonda saklamak istersen "Dosyalara Kaydet"i seç. Arkadaşın kurunca sana 8 harfli kodunu gönderecek; onu "Arkadaş ekle" ile gir.';
+    $('pack-text').textContent = 'Hazır: sürüm ' + p.v + (p.video ? ', kurulum videosu içinde. ' : '. DİKKAT: Kurulum videosu inemedi, paket videosuz. Videolu göndermek için kapatıp yeniden dene. ') + 'Paylaş\'a dokun, WhatsApp\'ı seç. Telefonda saklamak istersen "Dosyalara Kaydet"i seç. Arkadaşın kurunca sana 8 harfli kodunu gönderecek; onu "Arkadaş ekle" ile gir.';
     $('pack-go').disabled = false;
   } catch (e) { $('pack-text').textContent = 'Hazırlanamadı: ' + (/^(GitHub|Liste|Yayın|İnen|Paket)/.test(e.message) ? e.message : 'İnternete ulaşılamadı.'); }
 }
