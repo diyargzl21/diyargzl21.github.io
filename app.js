@@ -253,7 +253,7 @@ function draw(stale) {
     const card = el('div', 'card'), top = el('div', 'top');
     top.append(el('span', 'name', nameOf(code)), el('span', on ? 'pill on' : 'pill', on ? 'AÇIK' : f.on ? 'SÜRESİ DOLDU' : 'KAPALI'));
     const dl = el('dl');
-    for (const [a, b] of [['Paket', f.plan || 'Seçilmedi'], ['Bugün verdiği', todayText(code, f)], ['Süresi bitmemiş', renewText(code, f)], ['Son görülme', seenText(code)], ['Program', stateText(code, f)],
+    for (const [a, b] of [['Paket', f.plan ? f.plan + (planOf(f.plan) ? ' ' + planOf(f.plan)[1] : '') : 'Seçilmedi'], ['Bugün verdiği', todayText(code, f)], ['Süresi bitmemiş', renewText(code, f)], ['Son görülme', seenText(code)], ['Program', stateText(code, f)],
       ['Bitiş', f.until ? clock(f.until, { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : 'Süresiz']]) dl.append(el('dt', '', a), el('dd', '', b));
     const b = el('button', on ? 'close' : 'open', on ? 'KAPAT' : 'AÇ');
     b.disabled = busy;
@@ -346,9 +346,10 @@ $('limit-ok').onclick = () => {
 const PLANS = [['Deneme', 5, 2, 2], ['Başlangıç', 15, 5, 30], ['Standart', 30, 10, 30], ['Ekstra', 50, 15, 30], ['Plus', 60, 20, 30], ['Pro', 100, 35, 30], ['Max', 200, 100, 30]];
 for (const id of ['add-plan', 'plan-n']) {
   $(id).append(new Option('Paket seç', ''));
-  for (const p of PLANS) $(id).append(new Option('Günde ' + p[1] + ' ilan + ' + p[2] + ' - ' + p[0], p[0]));
+  for (const p of PLANS) $(id).append(new Option('Günde ' + p[1] + ' ilan - ' + p[0], p[0]));
 }
 const planOf = name => PLANS.find(p => p[0] === name);
+const showPlan = id => { const p = planOf($(id).value); $(id + '-info').textContent = p ? 'Ayrıca günde ' + p[2] + ' süresi bitmemiş ilan' : ''; };
 const badDays = v => !/^\d{1,4}$/.test(v) || Number(v) > 3650;
 const untilOf = v => Number(v) ? Date.now() + Number(v) * 86400000 : 0;
 function askPlan(code) {
@@ -357,9 +358,11 @@ function askPlan(code) {
   $('plan-who').textContent = nameOf(code) + ': paket';
   $('plan-n').value = planOf(f.plan) ? f.plan : '';
   $('plan-days').value = $('plan-err').textContent = '';
+  showPlan('plan-n');
   $('plan').showModal();
 }
 $('plan-n').onchange = () => {
+  showPlan('plan-n');
   const p = planOf($('plan-n').value), old = list.devices[asked].plan;
   $('plan-days').value = p && p[0] !== old && (p[0] === 'Deneme' || old === 'Deneme') ? p[3] : '';
 };
@@ -378,8 +381,8 @@ $('plan-ok').onclick = () => {
 };
 
 // ---- Arkadaş ekleme
-$('add-plan').onchange = () => { const p = planOf($('add-plan').value); $('add-days').value = p ? p[3] : ''; };
-function askAdd() { $('add-name').value = $('add-code').value = $('add-err').textContent = ''; $('add-plan').value = $('add-days').value = ''; $('add').showModal(); }
+$('add-plan').onchange = () => { showPlan('add-plan'); const p = planOf($('add-plan').value); $('add-days').value = p ? p[3] : ''; };
+function askAdd() { $('add-name').value = $('add-code').value = $('add-err').textContent = ''; $('add-plan').value = $('add-days').value = ''; showPlan('add-plan'); $('add').showModal(); }
 $('add-no').onclick = () => $('add').close();
 $('add-ok').onclick = () => {
   const name = $('add-name').value.replace(/\s+/g, ' ').trim(), raw = $('add-code').value.toUpperCase().replace(/[^A-Z0-9]/g, '');
