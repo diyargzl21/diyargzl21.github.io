@@ -5,6 +5,14 @@
 const API = 'https://api.github.com';
 const RAW = 'https://gist.githubusercontent.com/';
 const PUSH = 'BO2ux6oiiHpKZSXg6JJ280xVEy35PTEsH5CZ9zh2rYcRHwQv_Mt_3Pl-4IqA6A6YLpOfw90nRrUzs7MApUaNcSU';   // bildirimi gönderenin açık anahtarı
+const VER = (/v=(\d+)/.exec(document.currentScript.src) || [])[1] || '0';   // index.html'deki sayı; her yayında artar
+// Telefon eski sayfayı aklında tuttuysa yenisine geçer. Yalnızca kilitliyken, yapılan iş yarım kalmasın.
+async function newest() {
+  try {
+    const v = (/app\.js\?v=(\d+)/.exec(await (await fetch('./?t=' + Date.now(), { cache: 'no-store' })).text()) || [])[1];
+    if (v && Number(v) > Number(VER) && !S && !fresh && !stream && !location.search.includes('v=' + v)) location.replace('./?v=' + v);
+  } catch (e) { /* internet yoksa eldekiyle açılır */ }
+}
 const $ = id => document.getElementById(id);
 const enc = new TextEncoder(), dec = new TextDecoder();
 const b64 = b => { let s = ''; for (const x of new Uint8Array(b)) s += String.fromCharCode(x); return btoa(s); };
@@ -577,6 +585,7 @@ setInterval(() => { if (!document.hidden && tab !== 'note') refresh(); }, 30000)
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) { hiddenAt = Date.now(); stopCam(); return; }
   if (S && !busy && Date.now() - hiddenAt > 10 * 60000) { start(); return; }   // on dakika kapalı kalınca yeniden şifre sorar
-  refresh();
+  if (S) refresh(); else newest();
 });
 start();
+newest();
