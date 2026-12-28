@@ -343,7 +343,7 @@ $('limit-ok').onclick = () => {
 };
 
 // ---- Paketler: ad, günlük sınır, süresi bitmemiş sınırı, gün. Fiyat yalnızca bilgisayardaki Admin'de durur.
-const PLANS = [['Deneme', 3, 2, 2], ['Başlangıç', 10, 5, 30], ['Standart', 20, 10, 30], ['Plus', 40, 20, 30], ['Pro', 65, 35, 30], ['Max', 100, 100, 30]];
+const PLANS = [['Deneme', 3, 2, 2], ['Başlangıç', 10, 5, 30], ['Standart', 20, 10, 30], ['Ekstra', 35, 15, 30], ['Plus', 40, 20, 30], ['Pro', 65, 35, 30], ['Max', 100, 100, 30]];
 for (const id of ['add-plan', 'plan-n']) {
   $(id).append(new Option('Paket seç', ''));
   for (const p of PLANS) $(id).append(new Option(p[0] + ': günde ' + p[1] + ' + ' + p[2], p[0]));
